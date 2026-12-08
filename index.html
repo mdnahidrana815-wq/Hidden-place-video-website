@@ -351,11 +351,19 @@ const CLD={cloud:"orrjmky0",preset:"Modxgarage",folder:"hidden_place",tag:"hidde
 const SITE="hidden-place";                       // শুধু এই মার্কের ভিডিওই এই সাইটে দেখাবে
 const COL={vid:"hp_videos",usr:"hp_users"};      // X Boss-এর media/users থেকে সম্পূর্ণ আলাদা collection
 const cldOK=!!CLD.cloud&&!!CLD.preset&&!/^YOUR_/.test(CLD.cloud)&&!/^YOUR_/.test(CLD.preset);
-function cldUpload(file,onP){return new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('POST','https://api.cloudinary.com/v1_1/'+CLD.cloud+'/video/upload');
- x.upload.onprogress=e=>{if(e.lengthComputable)onP(e.loaded/e.total*95)};
- x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch(e){}x.status>=200&&x.status<300&&d.secure_url?res(d):rej(new Error(d.error&&d.error.message||'Cloudinary আপলোড ব্যর্থ'))};
- x.onerror=()=>rej(new Error('নেটওয়ার্ক এরর'));
- const f=new FormData();f.append('file',file);f.append('upload_preset',CLD.preset);f.append('folder',CLD.folder);f.append('tags',CLD.tag);f.append('context','site='+SITE);x.send(f)})}
+function cldPost(url,blob,name,hdr,onProg){return new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('POST',url);for(const k in hdr)x.setRequestHeader(k,hdr[k]);
+ if(onProg)x.upload.onprogress=e=>{if(e.lengthComputable)onProg(e.loaded)};
+ x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch(e){}
+  if(x.status>=200&&x.status<300)res(d);else rej(new Error((d.error&&d.error.message)||('Cloudinary এরর '+x.status)))};
+ x.onerror=()=>rej(new Error('নেটওয়ার্ক এরর / Cloudinary CORS ব্লক'));
+ x.ontimeout=()=>rej(new Error('সময় শেষ, নেট চেক করুন'));
+ const f=new FormData();f.append('file',blob,name);f.append('upload_preset',CLD.preset);f.append('folder',CLD.folder);f.append('tags',CLD.tag);f.append('context','site='+SITE);x.send(f)})}
+async function cldUpload(file,onP){const url='https://api.cloudinary.com/v1_1/'+CLD.cloud+'/video/upload',CH=20*1048576;let d;
+ if(file.size<=CH){d=await cldPost(url,file,file.name,{},l=>onP(l/file.size*95))}
+ else{const uid=Date.now()+'-'+Math.random().toString(36).slice(2);   // বড় ফাইল ২০MB করে টুকরো টুকরো আপলোড (Cloudinary-র ১০০MB সীমা এড়াতে)
+  for(let st=0;st<file.size;st+=CH){const en=Math.min(st+CH,file.size);
+   d=await cldPost(url,file.slice(st,en),file.name,{'X-Unique-Upload-Id':uid,'Content-Range':'bytes '+st+'-'+(en-1)+'/'+file.size},l=>onP((st+l)/file.size*95))}}
+ if(!d||!d.secure_url)throw new Error('Cloudinary থেকে ভিডিও লিঙ্ক পাওয়া যায়নি');return d}
 function cldImg(blob){return new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('POST','https://api.cloudinary.com/v1_1/'+CLD.cloud+'/image/upload');
  x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch(e){}x.status>=200&&x.status<300&&d.secure_url?res(d):rej(new Error(d.error&&d.error.message||'থাম্বেল আপলোড ব্যর্থ'))};
  x.onerror=()=>rej(new Error('নেটওয়ার্ক এরর'));
@@ -525,22 +533,24 @@ async function upload(){if(busy)return;if(!me){toast('আগে একাউন�
  const title=$('#ut').value.trim();if(!title)return toast('ক্যাপশন লিখুন');if(!upF)return toast('একটি ভিডিও সিলেক্ট করুন');
  busy=true;$('#ub').disabled=true;$('#ub').textContent='আপলোড হচ্ছে...';$('#prg').classList.add('on');setP(0,'আপলোড হচ্ছে...');
  const meta={title,by:me.name,phone:me.phone,views:0,t:Date.now()};
- const done=async()=>{setP(100,'আপলোড সম্পন্ন'+IC_OK);$('#ub').innerHTML='সম্পন্ন'+IC_OKW;await load();toast('ভিডিও আপলোড হয়েছে');setTimeout(()=>go('home'),900)};
+ const done=async()=>{setP(100,'আপলোড সম্পন্ন'+IC_OK);$('#ub').innerHTML='সম্পন্ন'+IC_OKW;try{await load()}catch(e){console.error(e)}toast('ভিডিও আপলোড হয়েছে');setTimeout(()=>go('home'),900)};
  try{
   if(useFB){
    if(!cldOK)return fail('Cloudinary কনফিগার করা হয়নি (CLD.cloud ও CLD.preset বসান)');
-   const d=await cldUpload(upF,p=>setP(p));
+   let d;try{d=await cldUpload(upF,p=>setP(p))}catch(e){throw new Error('ভিডিও আপলোড: '+(e.message||e))}
    meta.url=d.secure_url;meta.pid=d.public_id;meta.dur=Math.round(d.duration||0);meta.site=SITE;
     if(thBlob){setP(96,'থাম্বেল আপলোড হচ্ছে...');
      try{meta.thumb=(await cldImg(thBlob)).secure_url}
      catch(e){if(thTs!=null&&d.secure_url.includes('/video/upload/'))meta.thumb=d.secure_url.replace('/video/upload/','/video/upload/so_'+thTs.toFixed(1)+',w_960,h_540,c_fill/').replace(/\.[a-z0-9]+$/i,'.jpg')}}
-   await DB.add(meta);await done();
+   Object.keys(meta).forEach(k=>{if(meta[k]===undefined||(typeof meta[k]=='number'&&isNaN(meta[k])))delete meta[k]});
+   try{await DB.add(meta)}catch(e){throw new Error('Firebase সেভ: '+(e.code||e.message||e))}
+   await done();
   }else{
    let pr=0;const iv=setInterval(()=>{pr+=(90-pr)*.12;setP(pr)},150);
    meta.dur=Math.round($('#pv2').duration||0);try{await DB.add(meta,upF,thBlob)}finally{clearInterval(iv)}
    await done();
   }
- }catch(e){fail()}}
+ }catch(e){console.error('upload error',e);fail('আপলোড ব্যর্থ — '+(e&&e.message||'আবার চেষ্টা করুন'))}}
 // player
 const PLAY='<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',PAUSE='<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>';const v=$('#v');let adWait=false;
 function openV(id){cur=vids.find(x=>x.id==id);if(!cur)return;DB.view(id);cur.views=(cur.views||0)+1;
